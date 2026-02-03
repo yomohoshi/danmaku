@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+<title>弾幕サバイバー</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+  width: 100%; height: 100%;
+  overflow: hidden;
+  background: #000;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+canvas { display: block; }
+
+/* UI オーバーレイ */
+#ui-overlay {
+  position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 10;
+}
+#hp-bar-bg {
+  position: absolute; top: 10px; left: 10px; right: 10px; height: 20px;
+  background: rgba(0,0,0,0.6); border: 1px solid #555; border-radius: 10px;
+}
+#hp-bar {
+  height: 100%; width: 100%; background: linear-gradient(90deg, #ff3333, #ff6666);
+  border-radius: 10px; transition: width 0.2s;
+}
+#score-display {
+  position: absolute; top: 36px; left: 10px;
+  color: #fff; font-family: 'Courier New', monospace; font-size: 14px;
+  text-shadow: 1px 1px 2px #000;
+}
+#wave-display {
+  position: absolute; top: 36px; right: 10px;
+  color: #ffcc00; font-family: 'Courier New', monospace; font-size: 14px;
+  text-shadow: 1px 1px 2px #000;
+}
+#weapon-bar {
+  position: absolute; bottom: 10px; left: 0; right: 0;
+  display: flex; justify-content: center; gap: 6px;
+  pointer-events: auto;
+}
+.weapon-slot {
+  width: 52px; height: 52px; border: 2px solid #555;
+  border-radius: 8px; background: rgba(0,0,0,0.7);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  font-size: 22px; color: #fff; cursor: pointer;
+  transition: border-color 0.15s, transform 0.15s;
+}
+.weapon-slot.active { border-color: #ffcc00; transform: scale(1.1); box-shadow: 0 0 10px rgba(255,204,0,0.5); }
+.weapon-slot .wname { font-size: 7px; margin-top: 1px; white-space: nowrap; }
+
+/* タイトル / ゲームオーバー */
+#title-screen, #gameover-screen {
+  position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.85); z-index: 100; color: #fff;
+  font-family: 'Courier New', monospace;
+}
+#title-screen h1 { font-size: 32px; color: #ff4444; margin-bottom: 10px; text-shadow: 0 0 20px #ff0000; }
+#title-screen p { font-size: 13px; color: #aaa; margin-bottom: 20px; text-align: center; line-height: 1.6; }
+#gameover-screen h1 { font-size: 28px; color: #ff4444; margin-bottom: 10px; }
+#gameover-screen p { font-size: 16px; color: #ffcc00; margin-bottom: 20px; }
+.btn {
+  pointer-events: auto; padding: 14px 40px; font-size: 18px;
+  background: linear-gradient(135deg, #ff4444, #cc0000); color: #fff;
+  border: none; border-radius: 8px; cursor: pointer;
+  font-family: 'Courier New', monospace; text-shadow: 1px 1px 2px #000;
+}
+.btn:active { transform: scale(0.95); }
+.hidden { display: none !important; }
+
+#wave-announce {
+  position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%);
+  color: #ffcc00; font-size: 28px; font-family: 'Courier New', monospace;
+  text-shadow: 0 0 20px #ffcc00; z-index: 50; pointer-events: none;
+  opacity: 0; transition: opacity 0.3s;
+}
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="ui-overlay">
+  <div id="hp-bar-bg"><div id="hp-bar"></div></div>
+  <div id="score-display">SCORE: 0</div>
+  <div id="wave-display">WAVE 1</div>
+  <div id="weapon-bar"></div>
+</div>
+
+<div id="wave-announce"></div>
+
+<div id="title-screen">
+  <h1>弾幕サバイバー</h1>
+  <p>画面タッチで移動・自動攻撃<br>下の武器アイコンで切り替え<br>弾幕を避けて敵を倒せ！</p>
+  <button class="btn" id="start-btn">ゲーム開始</button>
+</div>
+
+<div id="gameover-screen" class="hidden">
+  <h1>GAME OVER</h1>
+  <p id="final-score">SCORE: 0</p>
+  <button class="btn" id="retry-btn">リトライ</button>
+</div>
+
+<script>
+// ===== キャンバス初期化 =====
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+const W = () => canvas.width;
+const H = () => canvas.height;
+
+// ===== ユーティリティ =====
+const rand = (a, b) => Math.random() * (b - a) + a;
+const randInt = (a, b) => Math.floor(rand(a, b + 1));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const angle = (a, b) => Math.atan2(b.y - a.y, b.x - a.x);
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// ===== パーティクルシステム =====
+let particles = [];
+function spawnParticle(x, y, color, count = 5, speed = 2, life = 30) {
+  for (let i = 0; i < count; i++) {
+    const a = rand(0, Math.PI * 2);
+    const s = rand(0.5, speed);
+    particles.push({ x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, life, maxLife: life, color, size: rand(1, 3) });
+  }
+}
+
+// ===== 武器定義（テラリア風） =====
+const WEAPONS = [
+  {
+    name: 'ミニシャーク', icon: '🔫', color: '#aaaaff',
+    fireRate: 3, damage: 8, bulletSpeed: 14, bulletSize: 3,
+    spread: 0.12, piercing: false, count: 1,
+    desc: '高速連射',
+    fire(p, tx, ty) {
+      const a = angle(p, {x:tx,y:ty}) + rand(-this.spread, this.spread);
+      return [{ x:p.x, y:p.y, vx:Math.cos(a)*this.bulletSpeed, vy:Math.sin(a)*this.bulletSpeed,
+        damage:this.damage, size:this.bulletSize, color:this.color, life:60, piercing:false }];
+    }
+  },
+  {
+    name: 'スターキャノン', icon: '⭐', color: '#ffee44',
+    fireRate: 18, damage: 55, bulletSpeed: 10, bulletSize: 8,
+    desc: '高威力の星弾',
+    fire(p, tx, ty) {
+      const a = angle(p, {x:tx,y:ty});
+      return [{ x:p.x, y:p.y, vx:Math.cos(a)*this.bulletSpeed, vy:Math.sin(a)*this.bulletSpeed,
+        damage:this.damage, size:this.bulletSize, color:this.color, life:90, piercing:true, star:true }];
+    }
+  },
+  {
+    name: 'ビーガン', icon: '🐝', color: '#ffcc00',
+    fireRate: 6, damage: 12, bulletSpeed: 6, bulletSize: 4,
+    desc: 'ホーミング蜂',
+    fire(p, tx, ty) {
+      const bullets = [];
+      for (let i = 0; i < 2; i++) {
+        const a = angle(p, {x:tx,y:ty}) + rand(-0.5, 0.5);
+        bullets.push({ x:p.x, y:p.y, vx:Math.cos(a)*this.bulletSpeed, vy:Math.sin(a)*this.bulletSpeed,
+          damage:this.damage, size:this.bulletSize, color:this.color, life:90, homing:true, homingStr:0.12, bee:true, piercing:false });
+      }
+      return bullets;
+    }
+  },
+  {
+    name: 'クリスタル', icon: '💎', color: '#88ddff',
+    fireRate: 8, damage: 14, bulletSpeed: 11, bulletSize: 3,
+    desc: '拡散結晶弾',
+    fire(p, tx, ty) {
+      const base = angle(p, {x:tx,y:ty});
+      const bullets = [];
+      for (let i = -2; i <= 2; i++) {
+        const a = base + i * 0.13;
+        bullets.push({ x:p.x, y:p.y, vx:Math.cos(a)*this.bulletSpeed, vy:Math.sin(a)*this.bulletSpeed,
+          damage:this.damage, size:this.bulletSize, color:this.color, life:45, piercing:false, crystal:true });
+      }
+      return bullets;
+    }
+  },
+  {
+    name: 'メテオ', icon: '☄️', color: '#ff6622',
+    fireRate: 30, damage: 80, bulletSpeed: 0, bulletSize: 20,
+    desc: '着弾点に隕石落下',
+    fire(p, tx, ty) {
+      return [{ x:tx, y: -30, vx:0, vy:12,
+        damage:this.damage, size:this.bulletSize, color:this.color, life:80, meteor:true, targetY:ty, piercing:true, explode:true }];
+    }
+  },
+  {
+    name: 'フレイム', icon: '🔥', color: '#ff4400',
+    fireRate: 2, damage: 6, bulletSpeed: 8, bulletSize: 5,
+    desc: '近距離火炎放射',
+    fire(p, tx, ty) {
+      const a = angle(p, {x:tx,y:ty}) + rand(-0.3, 0.3);
+      return [{ x:p.x, y:p.y, vx:Math.cos(a)*this.bulletSpeed+rand(-1,1), vy:Math.sin(a)*this.bulletSpeed+rand(-1,1),
+        damage:this.damage, size:rand(3,7), color:`hsl(${randInt(0,30)},100%,${randInt(40,70)}%)`, life:18, piercing:false, flame:true }];
+    }
+  },
+  {
+    name: 'バウンス', icon: '🔵', color: '#4488ff',
+    fireRate: 15, damage: 25, bulletSpeed: 9, bulletSize: 5,
+    desc: '壁で跳ね返る魔法弾',
+    fire(p, tx, ty) {
+      const a = angle(p, {x:tx,y:ty});
+      return [{ x:p.x, y:p.y, vx:Math.cos(a)*this.bulletSpeed, vy:Math.sin(a)*this.bulletSpeed,
+        damage:this.damage, size:this.bulletSize, color:this.color, life:150, bouncing:true, bounceLeft:4, piercing:false }];
+    }
+  },
+  {
+    name: 'チェーン', icon: '⚡', color: '#aaffee',
+    fireRate: 20, damage: 18, bulletSpeed: 16, bulletSize: 3,
+    desc: '敵を貫通し連鎖',
+    fire(p, tx, ty) {
+      const a = angle(p, {x:tx,y:ty});
+      return [{ x:p.x, y:p.y, vx:Math.cos(a)*this.bulletSpeed, vy:Math.sin(a)*this.bulletSpeed,
+        damage:this.damage, size:this.bulletSize, color:this.color, life:60, piercing:true, chain:true, chainRange:100, hitList:[] }];
+    }
+  },
+];
+
+// ===== ゲーム状態 =====
+let state = 'title';
+let player, playerBullets, enemyBullets, enemies, score, wave, waveTimer, fireCooldown;
+let currentWeapon = 0;
+let touchTarget = null;
+let screenShake = 0;
+let starField = [];
+
+function initStarField() {
+  starField = [];
+  for (let i = 0; i < 80; i++) {
+    starField.push({ x: rand(0, W()), y: rand(0, H()), size: rand(0.5, 2), speed: rand(0.2, 1), brightness: rand(0.3, 1) });
+  }
+}
+
+function initGame() {
+  player = { x: W()/2, y: H()*0.7, hp: 100, maxHp: 100, invince: 0, radius: 12 };
+  playerBullets = [];
+  enemyBullets = [];
+  enemies = [];
+  particles = [];
+  score = 0;
+  wave = 0;
+  waveTimer = 0;
+  fireCooldown = 0;
+  currentWeapon = 0;
+  touchTarget = null;
+  screenShake = 0;
+  initStarField();
+  buildWeaponBar();
+  nextWave();
+}
+
+// ===== ウェーブ管理 =====
+function nextWave() {
+  wave++;
+  waveTimer = 0;
+  document.getElementById('wave-display').textContent = `WAVE ${wave}`;
+  const ann = document.getElementById('wave-announce');
+  ann.textContent = `WAVE ${wave}`;
+  ann.style.opacity = 1;
+  setTimeout(() => ann.style.opacity = 0, 1500);
+}
+
+// ===== 敵の種類 =====
+function spawnEnemy() {
+  const types = ['basic', 'spinner', 'sniper', 'burst', 'spiral', 'swarm'];
+  const maxType = Math.min(types.length, 1 + Math.floor(wave / 2));
+  const type = types[randInt(0, maxType - 1)];
+  const side = randInt(0, 3);
+  let x, y;
+  if (side === 0) { x = rand(20, W()-20); y = -30; }
+  else if (side === 1) { x = rand(20, W()-20); y = H()+30; }
+  else if (side === 2) { x = -30; y = rand(20, H()-20); }
+  else { x = W()+30; y = rand(20, H()-20); }
+
+  const hpMult = 1 + wave * 0.3;
+
+  const base = {
+    x, y, type, timer: 0, phase: 0,
+    color: '#ff4444', radius: 14,
+    targetX: rand(40, W()-40), targetY: rand(40, H()*0.4),
+    speed: 1.5, arrived: false
+  };
+
+  switch(type) {
+    case 'basic':
+      return { ...base, hp: 30*hpMult, maxHp: 30*hpMult, color: '#ff5555', fireRate: 40, radius: 14 };
+    case 'spinner':
+      return { ...base, hp: 60*hpMult, maxHp: 60*hpMult, color: '#ff44ff', fireRate: 4, radius: 18, spinAngle: 0 };
+    case 'sniper':
+      return { ...base, hp: 25*hpMult, maxHp: 25*hpMult, color: '#44ff44', fireRate: 60, radius: 12 };
+    case 'burst':
+      return { ...base, hp: 50*hpMult, maxHp: 50*hpMult, color: '#ff8844', fireRate: 50, radius: 16, burstCount: 0 };
+    case 'spiral':
+      return { ...base, hp: 80*hpMult, maxHp: 80*hpMult, color: '#ff44aa', fireRate: 3, radius: 20, spiralAngle: 0 };
+    case 'swarm':
+      return { ...base, hp: 15*hpMult, maxHp: 15*hpMult, color: '#aaff44', fireRate: 30, radius: 10, speed: 2.5 };
+  }
+  return base;
+}
+
+// ===== 敵の弾幕パターン =====
+function enemyFire(e) {
+  const a = angle(e, player);
+  switch(e.type) {
+    case 'basic':
+      enemyBullets.push({ x:e.x, y:e.y, vx:Math.cos(a)*3.5, vy:Math.sin(a)*3.5, size:4, color:'#ff6666', life:180 });
+      break;
+    case 'spinner':
+      e.spinAngle += 0.5;
+      for (let i = 0; i < 3; i++) {
+        const sa = e.spinAngle + i * (Math.PI*2/3);
+        enemyBullets.push({ x:e.x, y:e.y, vx:Math.cos(sa)*3, vy:Math.sin(sa)*3, size:3, color:'#ff88ff', life:150 });
+      }
+      break;
+    case 'sniper':
+      const speed = 6;
+      enemyBullets.push({ x:e.x, y:e.y, vx:Math.cos(a)*speed, vy:Math.sin(a)*speed, size:5, color:'#44ff44', life:120 });
+      break;
+    case 'burst':
+      e.burstCount++;
+      if (e.burstCount <= 5) {
+        e.timer = e.fireRate - 6;
+        for (let i = 0; i < 8; i++) {
+          const ba = (Math.PI*2/8)*i + e.phase;
+          enemyBullets.push({ x:e.x, y:e.y, vx:Math.cos(ba)*3, vy:Math.sin(ba)*3, size:3, color:'#ffaa44', life:150 });
+        }
+      } else {
+        e.burstCount = 0;
+        e.phase += 0.3;
+      }
+      break;
+    case 'spiral':
+      e.spiralAngle += 0.35;
+      for (let i = 0; i < 2; i++) {
+        const sa = e.spiralAngle + i * Math.PI;
+        enemyBullets.push({ x:e.x, y:e.y, vx:Math.cos(sa)*2.5, vy:Math.sin(sa)*2.5, size:3, color:'#ff66aa', life:200 });
+      }
+      break;
+    case 'swarm':
+      enemyBullets.push({ x:e.x, y:e.y, vx:Math.cos(a)*4, vy:Math.sin(a)*4, size:3, color:'#ccff44', life:100 });
+      break;
+  }
+}
+
+// ===== 武器バーUI =====
+function buildWeaponBar() {
+  const bar = document.getElementById('weapon-bar');
+  bar.innerHTML = '';
+  WEAPONS.forEach((w, i) => {
+    const slot = document.createElement('div');
+    slot.className = 'weapon-slot' + (i === currentWeapon ? ' active' : '');
+    slot.innerHTML = `<span>${w.icon}</span><span class="wname">${w.name}</span>`;
+    slot.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      currentWeapon = i;
+      document.querySelectorAll('.weapon-slot').forEach((s, j) => s.classList.toggle('active', j === i));
+    });
+    bar.appendChild(slot);
+  });
+}
+
+// ===== タッチ入力 =====
+canvas.addEventListener('pointerdown', (e) => {
+  if (state !== 'playing') return;
+  touchTarget = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (state !== 'playing') return;
+  if (touchTarget) touchTarget = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('pointerup', () => { touchTarget = null; });
+canvas.addEventListener('pointercancel', () => { touchTarget = null; });
+
+// ===== UI =====
+document.getElementById('start-btn').addEventListener('click', () => {
+  document.getElementById('title-screen').classList.add('hidden');
+  state = 'playing';
+  initGame();
+});
+document.getElementById('retry-btn').addEventListener('click', () => {
+  document.getElementById('gameover-screen').classList.add('hidden');
+  state = 'playing';
+  initGame();
+});
+
+// ===== ホーミング処理 =====
+function findNearestEnemy(bx, by, exclude) {
+  let nearest = null, nd = Infinity;
+  for (const e of enemies) {
+    if (exclude && exclude.includes(e)) continue;
+    const d = dist({x:bx,y:by}, e);
+    if (d < nd) { nd = d; nearest = e; }
+  }
+  return nearest;
+}
+
+// ===== メインループ =====
+let lastTime = 0;
+function gameLoop(time) {
+  requestAnimationFrame(gameLoop);
+  const dt = Math.min((time - lastTime) / 16.667, 3);
+  lastTime = time;
+
+  if (state !== 'playing') {
+    // タイトル/ゲームオーバー時も背景だけ描画
+    drawBackground();
+    return;
+  }
+
+  update(dt);
+  draw();
+}
+
+function update(dt) {
+  // プレイヤー移動
+  if (touchTarget) {
+    const dx = touchTarget.x - player.x;
+    const dy = touchTarget.y - player.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 5) {
+      const speed = Math.min(d * 0.15, 8) * dt;
+      player.x += (dx / d) * speed;
+      player.y += (dy / d) * speed;
+    }
+  }
+  player.x = clamp(player.x, player.radius, W() - player.radius);
+  player.y = clamp(player.y, player.radius, H() - player.radius);
+
+  if (player.invince > 0) player.invince -= dt;
+
+  // 自動射撃 - 一番近い敵に向かって
+  fireCooldown -= dt;
+  if (fireCooldown <= 0 && enemies.length > 0) {
+    const w = WEAPONS[currentWeapon];
+    const nearest = findNearestEnemy(player.x, player.y);
+    if (nearest) {
+      const bullets = w.fire(player, nearest.x, nearest.y);
+      playerBullets.push(...bullets);
+      fireCooldown = w.fireRate;
+    }
+  }
+
+  // プレイヤー弾更新
+  for (let i = playerBullets.length - 1; i >= 0; i--) {
+    const b = playerBullets[i];
+
+    // ホーミング
+    if (b.homing) {
+      const target = findNearestEnemy(b.x, b.y);
+      if (target) {
+        const ta = angle(b, target);
+        const ca = Math.atan2(b.vy, b.vx);
+        let diff = ta - ca;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const newA = ca + clamp(diff, -b.homingStr, b.homingStr);
+        const spd = Math.hypot(b.vx, b.vy);
+        b.vx = Math.cos(newA) * spd;
+        b.vy = Math.sin(newA) * spd;
+      }
+    }
+
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    b.life -= dt;
+
+    // バウンス
+    if (b.bouncing && b.bounceLeft > 0) {
+      if (b.x < 0 || b.x > W()) { b.vx *= -1; b.bounceLeft--; spawnParticle(b.x, b.y, b.color, 3, 1, 15); }
+      if (b.y < 0 || b.y > H()) { b.vy *= -1; b.bounceLeft--; spawnParticle(b.x, b.y, b.color, 3, 1, 15); }
+    }
+
+    if (b.life <= 0 || (!b.bouncing && (b.x < -50 || b.x > W()+50 || b.y < -50 || b.y > H()+50))) {
+      if (b.explode) {
+        // 爆発ダメージ
+        spawnParticle(b.x, b.y, '#ff6622', 20, 4, 30);
+        spawnParticle(b.x, b.y, '#ffaa00', 15, 3, 25);
+        screenShake = 8;
+        for (const e of enemies) {
+          if (dist(b, e) < 60) {
+            e.hp -= b.damage * 0.5;
+            spawnParticle(e.x, e.y, '#ff8844', 5, 2, 20);
+          }
+        }
+      }
+      playerBullets.splice(i, 1);
+      continue;
+    }
+
+    // 敵との当たり判定
+    for (let j = enemies.length - 1; j >= 0; j--) {
+      const e = enemies[j];
+      if (dist(b, e) < e.radius + b.size) {
+        e.hp -= b.damage;
+        spawnParticle(b.x, b.y, b.color, 4, 2, 20);
+
+        // チェーン: 次の敵を探して新しい弾を発射
+        if (b.chain && b.hitList.length < 3) {
+          const nextTarget = findNearestEnemy(e.x, e.y, [...b.hitList, e]);
+          if (nextTarget && dist(e, nextTarget) < b.chainRange * 1.5) {
+            const na = angle(e, nextTarget);
+            const spd = Math.hypot(b.vx, b.vy);
+            playerBullets.push({
+              x: e.x, y: e.y, vx: Math.cos(na)*spd, vy: Math.sin(na)*spd,
+              damage: b.damage * 0.8, size: b.size, color: b.color,
+              life: 40, piercing: true, chain: true, chainRange: b.chainRange,
+              hitList: [...b.hitList, e]
+            });
+          }
+        }
+
+        if (!b.piercing) {
+          playerBullets.splice(i, 1);
+          break;
+        }
+      }
+    }
+  }
+
+  // 敵更新
+  waveTimer += dt;
+  const spawnInterval = Math.max(30, 80 - wave * 5);
+  if (waveTimer % spawnInterval < dt && enemies.length < 8 + wave * 2) {
+    enemies.push(spawnEnemy());
+  }
+  if (waveTimer > 600 + wave * 120) {
+    nextWave();
+  }
+
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+
+    // 目標地点へ移動
+    if (!e.arrived) {
+      const dx = e.targetX - e.x;
+      const dy = e.targetY - e.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 5) {
+        e.x += (dx/d) * e.speed * dt;
+        e.y += (dy/d) * e.speed * dt;
+      } else {
+        e.arrived = true;
+      }
+    } else if (e.type === 'swarm') {
+      // swarmは常にプレイヤーに接近
+      const a = angle(e, player);
+      e.x += Math.cos(a) * e.speed * 0.5 * dt;
+      e.y += Math.sin(a) * e.speed * 0.5 * dt;
+    }
+
+    // 射撃
+    e.timer += dt;
+    if (e.arrived && e.timer >= e.fireRate) {
+      e.timer = 0;
+      enemyFire(e);
+    }
+
+    // 死亡
+    if (e.hp <= 0) {
+      score += Math.floor(e.maxHp);
+      spawnParticle(e.x, e.y, e.color, 15, 3, 30);
+      screenShake = 4;
+      enemies.splice(i, 1);
+    }
+  }
+
+  // 敵弾更新
+  for (let i = enemyBullets.length - 1; i >= 0; i--) {
+    const b = enemyBullets[i];
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    b.life -= dt;
+    if (b.life <= 0 || b.x < -50 || b.x > W()+50 || b.y < -50 || b.y > H()+50) {
+      enemyBullets.splice(i, 1);
+      continue;
+    }
+    // プレイヤーとの当たり判定
+    if (player.invince <= 0 && dist(b, player) < player.radius + b.size) {
+      player.hp -= 10;
+      player.invince = 45;
+      screenShake = 6;
+      spawnParticle(player.x, player.y, '#ff3333', 10, 3, 25);
+      enemyBullets.splice(i, 1);
+      if (player.hp <= 0) {
+        gameOver();
+        return;
+      }
+    }
+  }
+
+  // パーティクル更新
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+    p.vx *= 0.97;
+    p.vy *= 0.97;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // 星空スクロール
+  for (const s of starField) {
+    s.y += s.speed * dt;
+    if (s.y > H()) { s.y = 0; s.x = rand(0, W()); }
+  }
+
+  // 画面揺れ減衰
+  if (screenShake > 0) screenShake *= 0.9;
+
+  // UI更新
+  document.getElementById('hp-bar').style.width = Math.max(0, player.hp / player.maxHp * 100) + '%';
+  document.getElementById('score-display').textContent = `SCORE: ${score}`;
+}
+
+function gameOver() {
+  state = 'gameover';
+  document.getElementById('final-score').textContent = `SCORE: ${score}  |  WAVE: ${wave}`;
+  document.getElementById('gameover-screen').classList.remove('hidden');
+}
+
+// ===== 描画 =====
+function drawBackground() {
+  ctx.fillStyle = '#0a0a1a';
+  ctx.fillRect(0, 0, W(), H());
+  for (const s of starField) {
+    ctx.globalAlpha = s.brightness * 0.6;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.size, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function draw() {
+  ctx.save();
+  if (screenShake > 0.5) {
+    ctx.translate(rand(-screenShake, screenShake), rand(-screenShake, screenShake));
+  }
+
+  drawBackground();
+
+  // 敵弾
+  for (const b of enemyBullets) {
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = b.color;
+    ctx.shadowColor = b.color;
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.size, 0, Math.PI*2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+  ctx.globalAlpha = 1;
+
+  // プレイヤー弾
+  for (const b of playerBullets) {
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.shadowColor = b.color;
+    ctx.shadowBlur = 8;
+
+    if (b.star) {
+      drawStar(b.x, b.y, 5, b.size, b.size * 0.5, b.color);
+    } else if (b.bee) {
+      ctx.fillStyle = '#ffcc00';
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.y, b.size * 1.2, b.size * 0.8, Math.atan2(b.vy, b.vx), 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#000';
+      const a = Math.atan2(b.vy, b.vx);
+      ctx.fillRect(b.x - 1 + Math.cos(a+Math.PI/2)*2, b.y - 1 + Math.sin(a+Math.PI/2)*2, 2, 2);
+    } else if (b.meteor) {
+      const grad = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.size);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.3, '#ff8844');
+      grad.addColorStop(1, 'rgba(255,68,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.size, 0, Math.PI*2);
+      ctx.fill();
+      // 尾
+      for (let t = 1; t <= 4; t++) {
+        ctx.globalAlpha = 0.3 / t;
+        ctx.fillStyle = '#ff4400';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y - t * 8, b.size * (1 - t*0.15), 0, Math.PI*2);
+        ctx.fill();
+      }
+    } else if (b.crystal) {
+      ctx.fillStyle = b.color;
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(Math.atan2(b.vy, b.vx));
+      ctx.fillRect(-b.size*1.5, -b.size*0.5, b.size*3, b.size);
+      ctx.restore();
+    } else if (b.flame) {
+      const grad = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.size);
+      grad.addColorStop(0, b.color);
+      grad.addColorStop(1, 'rgba(255,68,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.size, 0, Math.PI*2);
+      ctx.fill();
+    } else if (b.chain) {
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.size, 0, Math.PI*2);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.size*0.5, 0, Math.PI*2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = b.color;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.size, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // 敵
+  for (const e of enemies) {
+    // HPバー
+    const hpRatio = e.hp / e.maxHp;
+    ctx.fillStyle = '#333';
+    ctx.fillRect(e.x - e.radius, e.y - e.radius - 8, e.radius * 2, 4);
+    ctx.fillStyle = hpRatio > 0.5 ? '#44ff44' : hpRatio > 0.25 ? '#ffaa00' : '#ff4444';
+    ctx.fillRect(e.x - e.radius, e.y - e.radius - 8, e.radius * 2 * hpRatio, 4);
+
+    // 敵本体
+    ctx.shadowColor = e.color;
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = e.color;
+
+    switch(e.type) {
+      case 'basic':
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.radius, 0, Math.PI*2);
+        ctx.fill();
+        break;
+      case 'spinner':
+        drawPolygon(e.x, e.y, e.radius, 6, e.spinAngle || 0, e.color);
+        break;
+      case 'sniper':
+        drawPolygon(e.x, e.y, e.radius, 3, angle(e, player), e.color);
+        break;
+      case 'burst':
+        drawPolygon(e.x, e.y, e.radius, 8, e.phase || 0, e.color);
+        break;
+      case 'spiral':
+        drawStar(e.x, e.y, 6, e.radius, e.radius*0.5, e.color);
+        break;
+      case 'swarm':
+        drawPolygon(e.x, e.y, e.radius, 4, performance.now()*0.003, e.color);
+        break;
+      default:
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.radius, 0, Math.PI*2);
+        ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+
+    // 目のような模様
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.arc(e.x - 4, e.y - 2, 2, 0, Math.PI*2);
+    ctx.arc(e.x + 4, e.y - 2, 2, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // プレイヤー
+  if (player.invince > 0 && Math.floor(player.invince * 3) % 2 === 0) {
+    // 点滅
+  } else {
+    // グロー
+    ctx.shadowColor = '#00aaff';
+    ctx.shadowBlur = 15;
+
+    // 本体
+    ctx.fillStyle = '#00ccff';
+    ctx.beginPath();
+    ctx.moveTo(player.x, player.y - player.radius);
+    ctx.lineTo(player.x - player.radius * 0.8, player.y + player.radius * 0.7);
+    ctx.lineTo(player.x, player.y + player.radius * 0.3);
+    ctx.lineTo(player.x + player.radius * 0.8, player.y + player.radius * 0.7);
+    ctx.closePath();
+    ctx.fill();
+
+    // コア
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, 3, 0, Math.PI*2);
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+
+    // エンジン炎
+    if (touchTarget) {
+      const flicker = rand(0.5, 1);
+      ctx.fillStyle = `rgba(0, 170, 255, ${flicker * 0.6})`;
+      ctx.beginPath();
+      ctx.moveTo(player.x - 5, player.y + player.radius * 0.7);
+      ctx.lineTo(player.x, player.y + player.radius * 0.7 + rand(8, 16));
+      ctx.lineTo(player.x + 5, player.y + player.radius * 0.7);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // パーティクル
+  for (const p of particles) {
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * (p.life / p.maxLife), 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+function drawPolygon(x, y, r, sides, rot, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = rot + (Math.PI * 2 / sides) * i;
+    const px = x + Math.cos(a) * r;
+    const py = y + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawStar(x, y, points, outer, inner, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < points * 2; i++) {
+    const a = (Math.PI * 2 / (points * 2)) * i - Math.PI / 2;
+    const r = i % 2 === 0 ? outer : inner;
+    const px = x + Math.cos(a) * r;
+    const py = y + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+// ===== 初期化 =====
+initStarField();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
